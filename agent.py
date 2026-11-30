@@ -19,6 +19,7 @@ from app.agent import speech
 from app.agent import profile_validation
 from app.agent.i18n import err, t
 from app.agent.prompts import guide as guide_prompts
+from app.agent.reception import run_reception
 from app.agent.state import AgentPhase, SessionState
 from app.config import get_settings
 from app.core.languages import SupportedLanguage
@@ -135,6 +136,10 @@ async def entrypoint(ctx: JobContext):
         return
 
     config = resp.json()
+    if config.get("mode") == "reception":
+        # Robot : conversation d'accueil légère, sans quiz ni avatar (app/agent/reception.py).
+        await run_reception(ctx, config, http)
+        return
     logger.info(f"[SESSION] Config reçue — language={config.get('language')} mode={config.get('mode')} input_mode={config.get('input_mode')} questions={len(config.get('questions', []))}")
 
     if "language" not in config or "questions" not in config:
