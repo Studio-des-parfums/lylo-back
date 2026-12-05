@@ -17,7 +17,9 @@ from app.agent.builder import get_prompt
 from app.agent import questionnaire_flow as flow
 from app.agent import speech
 from app.agent import profile_validation
+from app.agent import free_chat_topics, free_chat_extractor
 from app.agent.i18n import err, t
+from app.agent.prompts import free_chat as free_chat_prompts
 from app.agent.prompts import guide as guide_prompts
 from app.agent.reception import run_reception
 from app.agent.state import AgentPhase, SessionState
@@ -166,6 +168,7 @@ async def entrypoint(ctx: JobContext):
 
     # Flags de contrôle
     paused = [False]
+    recent_user_texts: list[str] = []  # derniers énoncés utilisateur (garde-fou anti-invention de l'âge)
     user_interrupted = [False]
 
     # ─── Texte parlé : formes genrées des libellés (« solo/a », « seul(e) ») ──
@@ -185,7 +188,29 @@ async def entrypoint(ctx: JobContext):
 
     # ─── Sous-classe agent avec override TTS et LLM ───────────────────────
 
+    # Garde-fou présentation : notes des formules générées + vocabulaire du catalogue (sans le
+    # nom de l'IA : « Rose » est aussi une note).
+    formula_notes: set[str] = set()
+    note_vocabulary: set[str] = set()
+
+    def _note_guard(text):
+        if state.phase != AgentPhase.PRESENT_FORMULAS or not formula_notes or not note_vocabulary:
+            return text
+        return speech.drop_foreign_note_sentences(
+            text, formula_notes, note_vocabulary,
+            on_drop=lambda sentence, bad: logger.warning(f"[FORMULAS] phrase retirée (notes hors formules {bad}) : {sentence}"))
+
+    def _one_question_only() -> bool:
+        return config.get("mode") == "free" and state.phase in (AgentPhase.GREET, AgentPhase.FREE_CHAT)
+
     class StatefulAgent(Agent):
+        def transcription_node(self, text, model_settings):
+            # Le texte affiché doit correspondre à ce qui est dit (voir tts_node).
+            if _one_question_only():
+                text = speech.first_question_only(text)
+            text = _note_guard(text)
+            return Agent.default.transcription_node(self, text, model_settings)
+
         def llm_node(self, chat_ctx, tools, model_settings):
             if paused[0]:
                 return None
@@ -214,6 +239,9 @@ async def entrypoint(ctx: JobContext):
 
             frame_count = 0
             try:
+                if _one_question_only():
+                    text = speech.first_question_only(text)
+                text = _note_guard(text)
                 async for frame in Agent.default.tts_node(self, _spoken_text(text), model_settings):
                     if frame_count == 0:
                         logger.debug(f"[TTS_NODE:{tts_call_id}] FIRST real audio frame at {time.time():.3f}")
@@ -272,11 +300,28 @@ async def entrypoint(ctx: JobContext):
         """Saves a user profile field. Call immediately when user provides: first_name, gender, age, pregnant, has_disliked_notes, disliked_notes, has_allergies, or allergies. / Sauvegarde un champ du profil utilisateur. Appeler immédiatement quand l'utilisateur fournit : first_name, gender, age, pregnant, has_disliked_notes, disliked_notes, has_allergies ou allergies."""
         # Étapes obligatoires : seul le champ de l'étape en cours, avec une valeur valide, fait
         # avancer. Un champ déjà renseigné peut être corrigé, sans changer d'étape.
-        expected = profile_validation.EXPECTED_FIELD.get(state.phase)
+        in_free_chat = state.phase == AgentPhase.FREE_CHAT
+        if in_free_chat:
+            # Mode Libre : ordre libre, mais seuls les champs du profil sont acceptés.
+            if field not in profile_validation.FREE_CHAT_FIELDS:
+                return f"[rejected] Unknown profile field '{field}'. Nothing was recorded."
+            expected = field
+        else:
+            expected = profile_validation.EXPECTED_FIELD.get(state.phase)
         if field != expected and field not in state.profile:
             logger.warning(f"[PROFILE] refusé : {field} hors étape (state={state.phase.name}, attendu={expected})")
             return (f"[rejected] Wrong step: the current REQUIRED step is '{expected}'. Nothing was recorded. "
                     "Ask that question; never skip it.")
+        detail_flag = {"allergies": "has_allergies", "disliked_notes": "has_disliked_notes"}.get(field)
+        if in_free_chat and detail_flag and state.profile.get(detail_flag) != "oui":
+            # Mode Libre : donner un détail (« je n'aime pas les agrumes ») vaut « oui ». Le refuser
+            # faisait redemander une confirmation à l'utilisateur.
+            state.profile[detail_flag] = "oui"
+            logger.info(f"[PROFILE] {detail_flag}=oui déduit du détail {field}")
+        if field == "age" and not profile_validation.age_was_stated(value, " ".join(recent_user_texts)):
+            logger.warning(f"[PROFILE] âge refusé : jamais énoncé par l'utilisateur (value={value}, texts={recent_user_texts})")
+            return ("[rejected] The user has NOT stated their age: never guess or invent it. Nothing was recorded. "
+                    "Ask them their age (one question only).")
         value, refusal = profile_validation.validate(field, value)
         if refusal:
             logger.warning(f"[PROFILE] refusé : {field} invalide (state={state.phase.name})")
@@ -290,6 +335,8 @@ async def entrypoint(ctx: JobContext):
         data = resp.json() if resp.status_code == 200 else {}
         state.profile[field] = value
         logger.info(f"[PROFILE] Saved {field}={value} — state={state.phase.name}")
+        if in_free_chat and field == "first_name":
+            state.free_topics.pop("name_confirmed", None)  # nouvelle orthographe → la faire valider
 
         await send_state_update({
             "type": "profile_update",
@@ -298,13 +345,22 @@ async def entrypoint(ctx: JobContext):
             "value": value,
             "profile_complete": data.get("profile_complete", False),
             "missing_fields": data.get("missing_fields", []),
+            **({"progress": _free_progress()}
+               if config.get("mode") == "free" else {}),
         })
+
+        if in_free_chat:
+            await advance_to(AgentPhase.FREE_CHAT)  # rafraîchit la liste des champs manquants dans le prompt
+            missing = profile_validation.missing_required_fields(state.profile)
+            return f"[ok] {field} saved. Still missing: {', '.join(missing) if missing else 'nothing'}."
 
         if is_correction:
             return f"[ok] {field} corrected. Now continue the current step ('{expected}')."
 
         # Transitions d'état selon le champ sauvegardé — retourne le prompt suivant
         if field == "first_name":
+            if config.get("mode") == "free":
+                return await advance_to(AgentPhase.FREE_CHAT)
             return await advance_to(AgentPhase.GET_GENDER)
         elif field == "gender":
             return await advance_to(AgentPhase.GET_AGE)
@@ -480,6 +536,14 @@ async def entrypoint(ctx: JobContext):
         """Call ONCE, right after the user answered their intensity preference, INSTEAD of calling generate_formulas directly. formula_type: 'frais', 'mix', or 'puissant'. Shows a text field on screen for the user to type their perfume's name — do NOT expect a spoken answer. / Appeler UNE SEULE FOIS, juste après que l'utilisateur ait répondu sur sa préférence d'intensité, À LA PLACE d'appeler generate_formulas directement. formula_type : 'frais', 'mix' ou 'puissant'. Affiche un champ de texte à l'écran pour que l'utilisateur tape le nom de son parfum — n'attendez pas de réponse orale."""
         if error := _questionnaire_incomplete_error():
             return error
+        chosen = profile_validation.intensity_choice(" ".join(recent_user_texts[-2:]), last_agent_text[0])
+        if chosen is None:
+            logger.warning(f"[STATE] intensité refusée : pas de choix explicite (llm={formula_type}, user={recent_user_texts[-2:]})")
+            return ("[rejected] The user has NOT clearly chosen léger (frais), mix or intense: never choose for them. "
+                    "Act as the expert: from what they just said, advise ONE intensity in a short natural sentence "
+                    "(e.g. \"Dans ce cas, je vous conseille plutôt l'intense, pour un vrai sillage.\") and ask whether "
+                    "that suits them. Only léger, mix or intense (or a clear yes to your advice) is accepted.")
+        formula_type = chosen
         state.formula_type = formula_type
         logger.info(f"[STATE] notify_asking_perfume_name type={formula_type}")
         await send_state_update({
@@ -522,6 +586,7 @@ async def entrypoint(ctx: JobContext):
             return err(detail, lang)
 
         state.answers_saved += 1
+        state.answers_log.append({"question": question_text, "top_2": list(top_2), "bottom_2": list(bottom_2)})
         state.current_top_2 = []
         state.current_bottom_2 = []
         logger.info(f"[Q] Answer saved q={question_id} ({state.answers_saved}/{len(config['questions'])})")
@@ -548,6 +613,12 @@ async def entrypoint(ctx: JobContext):
         plein questionnaire. Le prompt seul ne suffit pas à empêcher ça de façon fiable — ce
         contrôle est fait ici, en dur, en plus des instructions du prompt. Retourne un message
         d'erreur si le questionnaire n'est pas terminé, sinon None."""
+        if config.get("mode") == "free":
+            if state.portrait_saved:
+                return None
+            logger.warning(f"[GUARD] génération/intensité demandée avant finish_conversation — phase={state.phase.name}")
+            return ("[rejected] The conversation is not finished: call finish_conversation(portrait=...) first "
+                    "(it requires every mandatory profile field). Do NOT ask about intensity or generate formulas yet.")
         num_questions = len(config.get("questions", []))
         if state.answers_saved < num_questions:
             logger.warning(
@@ -575,6 +646,7 @@ async def entrypoint(ctx: JobContext):
             await send_state_update({"type": "state_change", "state": "questionnaire"})
             return err(detail, lang)
         data = resp.json()
+        await _load_note_guard(data["formulas"])
         await send_state_update({
             "type": "formulas_generated",
             "state": "completed",
@@ -582,6 +654,146 @@ async def entrypoint(ctx: JobContext):
         })
         next_prompt = await advance_to(AgentPhase.PRESENT_FORMULAS)
         return json.dumps(data, ensure_ascii=False) + "\n\n" + next_prompt
+
+    async def _load_note_guard(formulas: list[dict]):
+        formula_notes.clear()
+        for f in formulas:
+            for key in ("top_notes", "heart_notes", "base_notes"):
+                formula_notes.update(str(n.get("name", n) if isinstance(n, dict) else n) for n in f.get(key, []))
+        if note_vocabulary:
+            return
+        try:
+            for note_type in ("top", "heart", "base"):
+                r = await http.get(f"/api/session/{session_id}/available-ingredients/{note_type}")
+                if r.status_code == 200:
+                    note_vocabulary.update(i["name"] for i in r.json().get("ingredients", []))
+        except Exception as e:  # sans vocabulaire, le garde-fou est simplement inactif
+            logger.warning(f"[FORMULAS] vocabulaire des notes indisponible : {e}")
+        note_vocabulary.difference_update({ai_name, ai_name.lower()})
+        note_vocabulary.difference_update(formula_notes)
+        logger.info(f"[FORMULAS] garde-fou notes : {len(formula_notes)} dans les formules, {len(note_vocabulary)} au catalogue")
+
+    def _free_progress() -> int:
+        """Pourcentage du mode Libre, qui ne redescend jamais (un champ détail ajouté ne doit pas faire reculer)."""
+        value = profile_validation.free_chat_progress(state.profile, state.free_topics, len(state.free_notes))
+        state.free_progress_max = max(state.free_progress_max, value)
+        return state.free_progress_max
+
+    async def _add_free_note(topic: str, note: str, implication: str = ""):
+        state.free_notes.append(note)
+        state.free_note_topics.append(topic)
+        state.free_topics[topic] = state.free_topics.get(topic, 0) + 1
+        if implication:
+            state.free_implications.append(f"{note} → {implication[:200]}")
+        logger.info(f"[FREE] note #{len(state.free_notes)} [{topic}] : {note} → {implication}")
+        await send_state_update({"type": "free_chat_note", "text": note, "progress": _free_progress()})
+
+    async def _take_free_notes(question: str, answer: str):
+        """Prise de notes par le code après chaque réponse (voir free_chat_extractor)."""
+        step = free_chat_topics.current_step(state.profile, state.free_topics)
+        if step is None:
+            return
+        data = await free_chat_extractor.extract(
+            step=step.key, name=state.profile.get("first_name", ""), lang=lang,
+            question=question, answer=answer, notes=list(state.free_notes), pending=list(state.free_pending))
+        if state.phase != AgentPhase.FREE_CHAT:
+            return
+        changed_pending = data["pending"] != state.free_pending
+        state.free_pending = data["pending"]
+        state.free_topics[free_chat_topics.PENDING] = len(state.free_pending)
+        if changed_pending:
+            logger.info(f"[FREE] à creuser : {state.free_pending}")
+        for c in data["corrections"]:
+            i = c["note_number"] - 1
+            if 0 <= i < len(state.free_notes):
+                old = state.free_notes[i]
+                state.free_implications = [x for x in state.free_implications if not x.startswith(old)]
+                state.free_notes[i] = str(c["note"]).strip()[:200]
+                logger.info(f"[FREE] note #{i + 1} corrigée : {state.free_notes[i]}")
+                await send_state_update({"type": "free_chat_note_update", "index": i, "text": state.free_notes[i]})
+        # Suppressions en dernier, de la plus haute à la plus basse : les numéros restent valides.
+        for i in sorted({d - 1 for d in data["deletions"] if 0 < d <= len(state.free_notes)}, reverse=True):
+            removed = state.free_notes.pop(i)
+            topic = state.free_note_topics.pop(i)
+            state.free_topics[topic] = max(0, state.free_topics.get(topic, 0) - 1)
+            state.free_implications = [x for x in state.free_implications if not x.startswith(removed)]
+            logger.info(f"[FREE] note #{i + 1} supprimée : {removed}")
+            await send_state_update({"type": "free_chat_note_delete", "index": i})
+        for n in data["notes"]:
+            await _add_free_note(n["topic"], str(n["note"]).strip()[:200], str(n.get("implication", "")).strip())
+        if data["notes"] or data["corrections"] or data["deletions"] or changed_pending:
+            await advance_to(AgentPhase.FREE_CHAT)  # étape suivante visible dès la prochaine réplique
+
+    @function_tool()
+    async def note_insight(note: str, topic: str, implication: str = ""):
+        """Free mode only. Call EACH TIME the user tells you something useful for creating the perfume. note: ONE short factual sentence in the third person, in the user's language, using their first name (e.g. "Marine porte L'Interdit de Givenchy (fleur blanche, patchouli)"). topic: the CURRENT STEP's topic (perfume, life, leisure, travel, season), or 'other'. implication: what it means for the perfume, as an expert (e.g. "casanière, cocooning → notes douces et chaleureuses, pas pétillantes"); kept private, used for the formulas and your final explanation. Never for first name, gender, age, pregnancy, disliked notes or allergies (already shown). / Mode libre : une note factuelle + sa piste olfactive."""
+        if state.phase != AgentPhase.FREE_CHAT:
+            return "[ignored] Only during the free conversation."
+        note = (note or "").strip()
+        if not note or len(note) > 200:
+            return "[rejected] One short sentence (under 200 characters)."
+        if topic not in free_chat_topics.TOPICS:
+            return f"[rejected] Unknown topic '{topic}'. Use one of: {', '.join(free_chat_topics.TOPICS)}."
+        await _add_free_note(topic, note, (implication or "").strip())
+        await advance_to(AgentPhase.FREE_CHAT)  # rafraîchit la liste des sujets restants dans le prompt
+        return "[ok] Noted. Continue the conversation without mentioning it."
+
+    @function_tool()
+    async def correct_note(note_number: int, note: str):
+        """Free mode only. Call when the user corrects something you noted (e.g. you noted they are in training, they say they work): replace note number note_number (as listed in YOUR NOTES) with the corrected sentence, instead of adding a new note. / Mode libre : corrige une note existante au lieu d'en ajouter une."""
+        if state.phase != AgentPhase.FREE_CHAT:
+            return "[ignored] Only during the free conversation."
+        note = (note or "").strip()
+        if not 1 <= note_number <= len(state.free_notes) or not note or len(note) > 200:
+            return f"[rejected] note_number must be between 1 and {len(state.free_notes)}, note one short sentence."
+        state.free_notes[note_number - 1] = note
+        logger.info(f"[FREE] note #{note_number} corrigée : {note}")
+        await send_state_update({"type": "free_chat_note_update", "index": note_number - 1, "text": note})
+        await advance_to(AgentPhase.FREE_CHAT)
+        return "[ok] Corrected. Continue the conversation without mentioning it."
+
+    @function_tool()
+    async def confirm_first_name():
+        """Free mode only. Call when the user confirms that their first name is correctly spelled on screen. / Mode libre : le prénom affiché est confirmé."""
+        if state.phase != AgentPhase.FREE_CHAT or "first_name" not in state.profile:
+            return "[ignored]"
+        state.free_topics["name_confirmed"] = 1
+        logger.info(f"[FREE] prénom confirmé : {state.profile['first_name']}")
+        return await advance_to(AgentPhase.FREE_CHAT)
+
+    @function_tool()
+    async def finish_conversation(portrait: str):
+        """Free mode only. Call when you know the person well enough AND every mandatory profile field is saved. portrait: 5 to 10 sentences describing the person (personality, tastes, world, memories, occasions, desired mood, what they avoid), faithful to what they said. / Mode libre uniquement. Appeler quand vous connaissez assez la personne ET que tous les champs obligatoires sont enregistrés. portrait : 5 à 10 phrases décrivant la personne, fidèles à ce qu'elle a dit."""
+        if state.phase != AgentPhase.FREE_CHAT:
+            logger.warning(f"[FREE] finish_conversation hors FREE_CHAT (state={state.phase.name}) — ignoré")
+            return t("cannot_save_answer", lang)
+        if missing := profile_validation.missing_required_fields(state.profile):
+            logger.warning(f"[FREE] finish_conversation refusé : champs manquants {missing}")
+            return (f"[rejected] Mandatory fields still missing: {', '.join(missing)}. Nothing was recorded. Do NOT end "
+                    "the conversation: bring these up naturally, one at a time, and save each with save_user_profile.")
+        if open_steps := free_chat_topics.missing_steps(state.profile, state.free_topics):
+            logger.warning(f"[FREE] finish_conversation refusé : étapes ouvertes {open_steps}")
+            return ("[rejected] Steps not finished yet: " + ", ".join(open_steps) + ". Nothing was recorded. Do NOT "
+                    "announce anything about the end, the portrait or the formulas, and do NOT ask about fresh/mixed/"
+                    "intense: simply continue the CURRENT STEP with one natural question.")
+        portrait = (portrait or "").strip()
+        if len(portrait) < 80:
+            return "[rejected] The portrait is too short. Write 5 to 10 sentences about the person, then call again."
+        if state.free_implications:
+            # Pistes olfactives déduites au fil de la discussion : elles guident la génération des formules.
+            portrait += "\n\nPistes olfactives déduites de la discussion :\n" + "\n".join(
+                f"- {x}" for x in state.free_implications)
+            portrait = portrait[:5000]
+        resp = await http.post(f"/api/session/{session_id}/save-portrait", json={"portrait": portrait})
+        if resp.status_code != 200:
+            return err(resp.json().get("detail", t("error", lang)), lang)
+        state.portrait_saved = True
+        state.free_portrait = portrait
+        state.answers_saved = 1
+        await send_state_update({"type": "free_chat_progress", "progress": 100})
+        logger.info(f"[FREE] portrait enregistré ({len(portrait)} car.) après {state.free_chat_turns} tours")
+        await send_state_update({"type": "state_change", "state": "questionnaire"})
+        return await advance_to(AgentPhase.INTENSITY)
 
     @function_tool()
     async def generate_formulas(formula_type: str):
@@ -753,6 +965,8 @@ async def entrypoint(ctx: JobContext):
         select_formula,
         enter_pause_mode,
     ]
+    if config.get("mode") == "free":
+        all_tools.extend([confirm_first_name, finish_conversation])
     if guide_dest:
         all_tools.append(guide_visitor)
     if brand_profile.result_engine == "catalog":
@@ -762,7 +976,9 @@ async def entrypoint(ctx: JobContext):
 
     # ─── Création de l'AgentSession ────────────────────────────────────────
 
-    logger.info(f"[AGENT_SESSION] Création AgentSession — STT=nova-3 LLM=gpt-4.1-mini TTS=sonic-3 voice={config.get('voice_id')} lang={config.get('language', 'fr')}")
+    # Mode Libre : conversation sans questionnaire, le ton repose sur le LLM → modèle plus fort.
+    llm_model = "gpt-4.1" if config.get("mode") == "free" else "gpt-4.1-mini"
+    logger.info(f"[AGENT_SESSION] Création AgentSession — STT=nova-3 LLM={llm_model} TTS=sonic-3 voice={config.get('voice_id')} lang={config.get('language', 'fr')}")
     initial_prompt = get_prompt(state, config, ai_name, lang, input_mode)
     agent = StatefulAgent(instructions=initial_prompt, tools=all_tools)
     session = AgentSession(
@@ -770,7 +986,7 @@ async def entrypoint(ctx: JobContext):
             model="nova-3",
             language=config.get("language", "fr"),
         ),
-        llm=openai.LLM(model="gpt-4.1-mini"),
+        llm=openai.LLM(model=llm_model),
         tts=cartesia.TTS(
             api_key=settings.cartesia_api_key,
             model="sonic-3",
@@ -894,6 +1110,47 @@ async def entrypoint(ctx: JobContext):
         except asyncio.CancelledError:
             pass
 
+    @session.on("user_input_transcribed")
+    def on_user_input_transcribed(ev):
+        if not ev.is_final:
+            return
+        recent_user_texts.append(ev.transcript or "")
+        del recent_user_texts[:-4]
+        if state.phase != AgentPhase.FREE_CHAT:
+            return
+        state.free_chat_turns += 1
+
+    last_agent_text = [""]
+
+    @session.on("conversation_item_added")
+    def on_conversation_item_added(ev):
+        # Mode Libre : le code prend les notes après chaque réponse, et relance Rose si elle
+        # finit une réplique sans question (sinon elle se tait et l'utilisateur attend).
+        item = ev.item
+        role, text = getattr(item, "role", None), (getattr(item, "text_content", None) or "").strip()
+        if role == "assistant" and text:
+            last_agent_text[0] = text  # sert aussi au choix de l'intensité (« oui » à un conseil)
+        if not text or config.get("mode") != "free" or state.phase != AgentPhase.FREE_CHAT:
+            return
+        if role == "assistant":
+            if "?" not in text and "؟" not in text:
+                asyncio.ensure_future(_nudge_free_chat())
+        elif role == "user":
+            asyncio.ensure_future(_take_free_notes(last_agent_text[0], text))
+
+    async def _nudge_free_chat():
+        await asyncio.sleep(1.5)  # laisse finir un éventuel appel d'outil (finish_conversation…)
+        if state.phase != AgentPhase.FREE_CHAT or session.agent_state != "listening" \
+                or session.user_state == "speaking":
+            return
+        done = free_chat_topics.current_step(state.profile, state.free_topics) is None
+        logger.info(f"[FREE] réplique sans question — relance (étapes finies={done})")
+        instructions = ("All steps are done: call finish_conversation(portrait=...) now, without saying anything first."
+                        if done else
+                        "Your last reply had no question, so the user is waiting. Continue the CURRENT STEP with "
+                        "one short natural question. Never say you have everything you need.")
+        session.generate_reply(instructions=instructions)
+
     @session.on("agent_state_changed")
     def on_agent_state_changed(ev):
         # Sert à mesurer le délai perçu par l'utilisateur : le temps passé en
@@ -937,7 +1194,7 @@ async def entrypoint(ctx: JobContext):
 
         ack = t("perfume_name_ack_instruction", lang, name=name)
         try:
-            await session.generate_reply(instructions=ack)
+            await session.generate_reply(instructions=ack, tool_choice="none")
         except Exception as e:
             logger.warning(f"[PERFUME_NAME] Échec réplique d'accueil: {e}")
 

@@ -31,3 +31,67 @@ def _gendered(match: re.Match, feminine: bool) -> str:
 
 def resolve_gender_forms(text: str, feminine: bool) -> str:
     return _GENDER_FORM.sub(lambda m: _gendered(m, feminine), text)
+
+
+_QUESTION_MARKS = ("?", "؟")
+
+
+async def first_question_only(text):
+    """Garde-fou « une seule question par réplique » (mode Libre) : laisse passer le texte
+    jusqu'au premier point d'interrogation inclus, puis ignore la suite. Le prompt seul ne
+    suffisait pas (le LLM enchaînait « …vous inspirent ? Plutôt mer ou montagne ? »)."""
+    done = False
+    async for chunk in text:
+        if done:
+            continue  # on consomme le flux sans rien émettre
+        cut = min((i for i in (chunk.find(q) for q in _QUESTION_MARKS) if i >= 0), default=-1)
+        if cut >= 0:
+            done = True
+            yield chunk[:cut + 1]
+        else:
+            yield chunk
+
+
+# ─── Garde-fou présentation des formules ───────────────────────────────
+# Rose justifie ses choix (« c'est pour ça que je vous propose du santal ») : une note du
+# catalogue citée mais absente des formules affichées serait un mensonge au client. La phrase
+# fautive est retirée avant d'être dite et affichée.
+import unicodedata
+
+_SENTENCE_END = re.compile(r"(?<=[.!?…؟])\s+")
+
+
+def _fold(text: str) -> str:
+    t = unicodedata.normalize("NFD", text)
+    return "".join(c for c in t if unicodedata.category(c) != "Mn").lower()
+
+
+def foreign_notes(sentence: str, allowed: set[str], vocabulary: set[str]) -> set[str]:
+    """Notes du catalogue citées dans la phrase mais absentes des formules."""
+    s = _fold(sentence)
+    allowed_f = {_fold(a) for a in allowed}
+    return {v for v in vocabulary
+            if _fold(v) not in allowed_f and re.search(rf"\b{re.escape(_fold(v))}\b", s)}
+
+
+async def drop_foreign_note_sentences(text, allowed: set[str], vocabulary: set[str], on_drop=None):
+    """Émet le texte phrase par phrase, sans les phrases qui citent une note hors formules."""
+    buf = ""
+
+    def check(sentence: str) -> str:
+        bad = foreign_notes(sentence, allowed, vocabulary)
+        if bad:
+            if on_drop:
+                on_drop(sentence, bad)
+            return ""
+        return sentence
+
+    async for chunk in text:
+        buf += chunk
+        parts = _SENTENCE_END.split(buf)
+        for sentence in parts[:-1]:
+            if out := check(sentence):
+                yield out + " "
+        buf = parts[-1]
+    if buf and (out := check(buf)):
+        yield out

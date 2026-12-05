@@ -22,6 +22,7 @@ from app.models.schemas import (
     ReplaceNoteRequest,
     ReplaceNoteStatelessRequest,
     SaveAnswerRequest,
+    SavePortraitRequest,
     SaveFormulaRequest,
     SaveProfileRequest,
     SelectFormulaRequest,
@@ -205,6 +206,15 @@ async def save_answer(session_id: str, body: SaveAnswerRequest):
         positive_label=((meta or {}).get("answer_format") or {}).get("positive_label"),
         negative_label=((meta or {}).get("answer_format") or {}).get("negative_label"),
     )
+    return {"status": "ok"}
+
+
+@router.post("/session/{session_id}/save-portrait")
+async def save_portrait(session_id: str, body: SavePortraitRequest):
+    """Mode Libre : le portrait issu de la discussion remplace les réponses au questionnaire."""
+    if not session_store.is_profile_complete(session_id):
+        raise HTTPException(status_code=400, detail="Profile incomplete, cannot save portrait yet")
+    session_store.save_portrait(session_id, body.portrait)
     return {"status": "ok"}
 
 

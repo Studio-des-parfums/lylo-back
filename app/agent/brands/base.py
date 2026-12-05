@@ -7,7 +7,7 @@ de LyloProfile, surcharger `missions` / `personality`, puis l'enregistrer dans r
 from collections.abc import Callable
 from typing import ClassVar, Literal
 
-from app.agent.prompts import guide, questionnaire, result_formula, safety, standby
+from app.agent.prompts import free_chat, guide, questionnaire, result_formula, safety, standby
 from app.agent.prompts.context import PromptContext
 from app.agent.prompts.personality import PERSONALITY
 from app.agent.state import AgentPhase
@@ -24,6 +24,7 @@ class BrandProfile:
     missions: ClassVar[dict[AgentPhase, Mission]] = {
         **safety.MISSIONS,
         **questionnaire.MISSIONS,
+        **free_chat.MISSIONS,
         **result_formula.MISSIONS,
         **standby.MISSIONS,
         **guide.MISSIONS,

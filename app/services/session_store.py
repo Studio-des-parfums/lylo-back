@@ -103,6 +103,19 @@ def save_answer(
         }
 
 
+PORTRAIT_KEY = "free_chat"
+
+
+def save_portrait(session_id: str, portrait: str) -> None:
+    """Mode Libre : le portrait de la personne tient lieu de réponses au questionnaire
+    (il rend `answers` non vide pour la génération des formules)."""
+    with _lock:
+        _answers.setdefault(session_id, {})[PORTRAIT_KEY] = {
+            "portrait": portrait,
+            "answered_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+
 def get_session_answers(session_id: str) -> dict | None:
     with _lock:
         if session_id not in _meta:
