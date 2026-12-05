@@ -9,6 +9,7 @@ Architecture :
 
 import asyncio
 import json
+import logging
 import time
 from decimal import Decimal, ROUND_DOWN
 
@@ -21,6 +22,8 @@ from app.database import crud
 from app.database.connection import AsyncSessionLocal
 from app.services import moodboard_service, session_store
 from app.services.answers_summary import summarize_answers
+
+logger = logging.getLogger(__name__)
 
 # ── Configuration des types de formules ──────────────────────────────
 _FORMULA_TYPE_CONFIGS: dict[str, dict] = {
@@ -333,7 +336,7 @@ Le client a déclaré les allergies suivantes : {', '.join(user_allergens)}.
 
     note_entry_schema = '{"name": "nom exact de la note", "alternatives": ["alternative1", "alternative2"]}'
     formula_schema = """{
-  "profile": "nom du profil olfactif (ex: Visionary, Creator, Icon, Disruptor, Trailblazer, Innovator, Strategist, Influencer, Cosy)",
+  "profile": "EXACTEMENT un de ces profils, différent pour chaque formule : Visionary, Creator, Icon, Disruptor, Trailblazer, Innovator, Strategist, Influencer, Cosy",
   "profile_description": "description courte et poétique du profil en %s (2-3 phrases), qui doit expliquer brièvement en quoi les notes choisies donnent au parfum son caractère léger/équilibré/intense (selon le type de formule) sans être technique",
   "formula_type": "frais | mix | puissant",
   "top_notes": [%s, %s],
@@ -846,7 +849,26 @@ async def _build_formulas(
         formula = _finalize_formula(llm_result, ingredients, boosters, excluded_names, language)
         excluded_names |= formula["_selected_names"]
         formulas.append(formula)
+    _enforce_profile_names(formulas)
     return formulas
+
+
+PROFILE_NAMES = ("Visionary", "Creator", "Icon", "Disruptor", "Trailblazer", "Innovator", "Strategist",
+                 "Influencer", "Cosy")
+
+
+def _enforce_profile_names(formulas: list[dict]) -> None:
+    """Le LLM inventait des noms (« Côté Lumière », « Horizona ») : le nom affiché doit être un
+    profil connu, et différent d'une formule à l'autre."""
+    used: set[str] = set()
+    canonical = {p.lower(): p for p in PROFILE_NAMES}
+    for f in formulas:
+        name = canonical.get(str(f.get("profile", "")).strip().lower())
+        if name is None or name in used:
+            name = next(p for p in PROFILE_NAMES if p not in used)
+            logger.warning(f"[FORMULAS] profil {f.get('profile')!r} remplacé par {name}")
+        f["profile"] = name
+        used.add(name)
 
 
 # ── Génération des formules ───────────────────────────────────────────
