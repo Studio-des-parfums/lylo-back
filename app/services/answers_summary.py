@@ -10,6 +10,8 @@ import json
 def _answer_lines(qid: str, data) -> str:
     if isinstance(data, str):
         data = json.loads(data)
+    if "portrait" in data:  # mode Libre : texte libre écrit à l'issue de la discussion
+        return f"- Portrait de la personne (issu d'une discussion libre)\n  {data['portrait']}"
     q = data.get("question", f"Question {qid}")
     top = ", ".join(data.get("top_2", []))
     bottom = ", ".join(data.get("bottom_2", []))

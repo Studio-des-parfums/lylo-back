@@ -8,6 +8,9 @@ from app.agent.state import AgentPhase
 
 def greet(ctx: PromptContext) -> str:
     lang, is_en, ai_name = ctx.lang, ctx.is_en, ctx.ai_name
+    if ctx.config.get("mode") == "free":  # accueil vivant du mode Libre (prompts/free_chat.py)
+        from app.agent.prompts import free_chat
+        return free_chat.greet(ctx)
     if is_en:
         mission = f"Greet the user warmly and simply. Introduce yourself just with your first name ({ai_name}). For example: 'Hey! I'm {ai_name}, nice to meet you! And what's your name?' Be natural and friendly. As soon as the user gives their name, call save_user_profile(field='first_name', value=<their name>) IMMEDIATELY."
     elif lang == "es":

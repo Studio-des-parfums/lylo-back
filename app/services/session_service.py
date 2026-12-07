@@ -83,6 +83,8 @@ async def create_session(
 
     voice_id = settings.get_voice_id(language, voice_gender)
     questions, answer_format = await _load_questions_from_db(language, question_count, brand)
+    if mode == "free":
+        questions = []  # pas de questionnaire : discussion libre
 
     user_token = create_token(user_identity, room_name)
 

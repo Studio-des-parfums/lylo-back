@@ -43,6 +43,11 @@ def perfume_name(ctx: PromptContext) -> str:
         mission = f"""На экране только что появилось текстовое поле, чтобы {first_name} мог(ла) напечатать. В ОДНОМ коротком ответе скажи что-то вроде: "И напоследок — дайте имя своему парфюму! Напечатайте его на экране, когда будете {ready_word_ru}." (используй именно "{ready_word_ru}" — это уже правильное согласование по полу пользователя, НЕ пиши "готов(а)"). Затем ЖДИ — не вызывай никакую функцию. Пользователь печатает, а не говорит; не жди устного ответа. Тебя автоматически уведомят, как только ввод будет подтверждён."""
     else:
         mission = f"""Un champ de texte vient d'apparaître à l'écran pour que {first_name} puisse écrire. En UNE SEULE réplique courte, dites quelque chose comme : "Et pour finir, donnez un nom à votre parfum ! Écrivez-le à l'écran quand vous êtes {ready_word}." (accordez "{ready_word}" — c'est déjà le bon accord selon le genre de l'utilisateur, ne mettez PAS de parenthèse du type "prêt(e)"). Puis ATTENDEZ — n'appelez aucune fonction. L'utilisateur tape, il ne parle pas ; n'attendez pas de réponse orale. Vous serez notifié automatiquement une fois sa saisie validée."""
+    if state.perfume_name:
+        # Le nom est déjà reçu : sans ça, une relance du LLM pendant la génération (≈15 s)
+        # redemandait le nom avec la consigne ci-dessus.
+        mission = (f"The perfume name is ALREADY received: \"{state.perfume_name}\". NEVER ask for it again. The formulas "
+                   "are being generated: if you must speak, say in one short sentence that you are preparing them.")
     return mission
 
 
@@ -85,6 +90,23 @@ Möchte der Nutzer die Intensität vor der Wahl ändern: rufe erneut generate_fo
 Demandez ensuite laquelle l'utilisateur préfère. Dès qu'il/elle choisit clairement, appelez IMMÉDIATEMENT select_formula(formula_index=0) pour la première ou select_formula(formula_index=1) pour la deuxième.
 
 Si l'utilisateur veut changer d'intensité avant de choisir : appelez generate_formulas(formula_type=nouveau_type), présentez les 2 nouvelles formules, puis attendez la sélection."""
+    if ctx.config.get("mode") == "free" and state.free_portrait:
+        mission += f"""
+
+FREE MODE — START WITH YOUR READING OF THE PERSON (this overrides "go straight into formula 1"): speak directly to {first_name} like an expert who has really understood them. In 1 sentence, the character you perceived (e.g. calm, homebody, curious). Then link 2 or 3 CONCRETE things they told you (a place they dream of, an activity, their current perfume, a season…) to a note that IS in the formulas you just generated, saying WHY that note echoes it (use the note names from the formulas, never invent one). Model: "Vous rêvez de la Corée du Sud : la fleur de cerisier rappelle ses printemps en fleurs. Vous aimez les soirées cosy à la maison, d'où la vanille, douce et enveloppante. Et comme vous voulez qu'on se retourne sur votre passage, j'ai choisi un fond de santal qui laisse un vrai sillage." Then present the 2 formulas in ONE short sentence each (name + what makes it different) and ask which one they prefer. Stay under 160 words in total: no comforting speech, no list of every note.
+
+Your notes on {first_name}:
+{state.free_portrait}"""
+    elif state.answers_log:
+        choices = "\n".join(
+            f"- {a['question']} → loved: {', '.join(a['top_2'])}; rejected: {', '.join(a['bottom_2'])}"
+            for a in state.answers_log)
+        mission += f"""
+
+START BY EXPLAINING YOUR CHOICES (this overrides "go straight into formula 1"): speak directly to {first_name} like an expert, linking 2 or 3 of their questionnaire choices (and the reasons they gave, if any) to notes that ARE in the formulas you just generated (use the note names from the formulas, never invent one). Model: "Vous avez choisi la forêt et le coin du feu, vous aimez les ambiances enveloppantes : c'est pour ça que je vous propose du santal et de la vanille. Et comme vous avez écarté… ". Then present the 2 formulas in ONE short sentence each (name + what makes it different) and ask which one they prefer. Stay under 130 words in total, no list of every note.
+
+Their choices:
+{choices}"""
     return mission
 
 

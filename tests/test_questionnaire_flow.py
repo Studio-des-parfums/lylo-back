@@ -112,3 +112,12 @@ def test_change_of_favorite_at_recap_skips_least_step():
     assert flow.after_justification(fmt, state) == P.Q_CONFIRM
     state = SessionState(phase=P.Q_JUSTIFY_POSITIVE, current_top_2=["B"], current_bottom_2=[])
     assert flow.after_justification(fmt, state) == P.Q_LEAST
+
+
+def test_guided_mode_never_asks_justifications():
+    from app.agent.questionnaire_flow import answer_format
+    fmt = {"positive_justify": True, "negative_justify": True}
+    guided = answer_format({"mode": "guided", "answer_format": fmt})
+    assert not guided.positive_justify and not guided.negative_justify
+    discovery = answer_format({"mode": "discovery", "answer_format": fmt})
+    assert discovery.positive_justify and discovery.negative_justify

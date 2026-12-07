@@ -10,7 +10,7 @@ class StartSessionRequest(BaseModel):
     language: SupportedLanguage = "fr"
     voice_gender: Literal["female", "male"] = "female"
     question_count: int = Field(default=1, ge=1, le=12)
-    mode: Literal["guided", "discovery", "reception"] = "guided"
+    mode: Literal["guided", "discovery", "free", "reception"] = "guided"
     input_mode: Literal["voice", "click"] = "voice"
     brand: BrandSlug = DEFAULT_BRAND
     email: str | None = None
@@ -34,6 +34,10 @@ class SaveAnswerRequest(BaseModel):
     question_text: str
     top_2: list[str]
     bottom_2: list[str]
+
+
+class SavePortraitRequest(BaseModel):
+    portrait: str = Field(min_length=1, max_length=5000)
 
 
 class SaveProfileRequest(BaseModel):
