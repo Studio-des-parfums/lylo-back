@@ -99,7 +99,7 @@ async def drop_foreign_note_sentences(text, allowed: set[str], vocabulary: set[s
 
 
 # Nom du parfum déjà reçu : jamais de phrase qui le redemande (« Inscrivez votre nom à l'écran »)
-_ASK_NAME = re.compile(r"(écri|ecri|inscri|tape|tapez|saisi|donnez|choisi)\w*[^.!?]*\bnom\b|\bnom\b[^.!?]*(écran|ecran|dites-moi)",
+_ASK_NAME = re.compile(r"\b(écrivez|ecrivez|inscrivez|tapez|saisissez|donnez)\b[^.!?]*\bnom\b|\bnom\b[^.!?]*\b(écran|ecran)\b",
                        re.IGNORECASE)
 
 

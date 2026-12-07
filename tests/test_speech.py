@@ -59,6 +59,7 @@ def test_asks_perfume_name_detects_reask():
     from app.agent.speech import asks_perfume_name
     assert asks_perfume_name("Inscrivez votre nom préféré à l'écran, et on passe à la création.")
     assert asks_perfume_name("Dites-moi dès que le nom est écrit à l'écran !")
+    assert not asks_perfume_name("Vous avez choisi le nom Haribo, et j'adore.")
     assert not asks_perfume_name("Hahaha, quel nom original ! Je crée vos formules maintenant.")
     assert not asks_perfume_name("La première, Icon, est boisée et chaude.")
 

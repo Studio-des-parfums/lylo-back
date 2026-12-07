@@ -216,14 +216,18 @@ async def entrypoint(ctx: JobContext):
             text = _note_guard(text)
             return Agent.default.transcription_node(self, text, model_settings)
 
-        async def llm_node(self, chat_ctx, tools, model_settings):
+        def llm_node(self, chat_ctx, tools, model_settings):
             if paused[0]:
-                return
+                return None
             if config.get("mode") == "free" and state.phase == AgentPhase.FREE_CHAT:
-                # Fiabilité : on analyse la réponse de l'utilisateur AVANT que Rose réponde, puis on
-                # met à jour ses consignes dans ce contexte. Sans ça, l'étape/sous-étape affichée avait
-                # un tour de retard et Rose sautait ou mélangeait des sujets (≈1 s de plus par tour).
-                await _prepare_free_turn(chat_ctx)
+                return self._free_llm_node(chat_ctx, tools, model_settings)
+            return Agent.default.llm_node(self, chat_ctx, tools, model_settings)  # guidé/découverte : inchangé
+
+        async def _free_llm_node(self, chat_ctx, tools, model_settings):
+            # Fiabilité : on analyse la réponse de l'utilisateur AVANT que Rose réponde, puis on
+            # met à jour ses consignes dans ce contexte. Sans ça, l'étape/sous-étape affichée avait
+            # un tour de retard et Rose sautait ou mélangeait des sujets (≈1 s de plus par tour).
+            await _prepare_free_turn(chat_ctx)
             async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
                 yield chunk
 
@@ -1317,6 +1321,8 @@ async def entrypoint(ctx: JobContext):
                     instructions="The formulas are generated and shown on screen. Present them NOW, following your "
                                  "mission. Do not call any tool, do not mention the perfume name input.\n\n" + result,
                     tool_choice="none")
+            else:
+                await session.generate_reply()  # génération échouée : l'agent l'explique (comportement d'avant)
         except Exception as e:
             logger.warning(f"[PERFUME_NAME] Échec relance présentation formules: {e}")
 
