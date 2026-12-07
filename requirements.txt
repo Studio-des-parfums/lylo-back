@@ -22,3 +22,10 @@ alembic==1.19.2
 python-multipart==0.0.29
 boto3==1.43.110
 resend==2.43.0
+
+# Tracing Railway (OpenTelemetry)
+opentelemetry-distro==0.65b0
+opentelemetry-exporter-otlp-proto-http==1.44.0
+opentelemetry-instrumentation-fastapi==0.65b0
+opentelemetry-instrumentation-sqlalchemy==0.65b0
+opentelemetry-instrumentation-httpx==0.65b0
