@@ -70,8 +70,9 @@ def foreign_notes(sentence: str, allowed: set[str], vocabulary: set[str]) -> set
     """Notes du catalogue citées dans la phrase mais absentes des formules."""
     s = _fold(sentence)
     allowed_f = {_fold(a) for a in allowed}
+    # « Bambou » n'est pas étranger si la formule contient « Feuille de bambou »
     return {v for v in vocabulary
-            if _fold(v) not in allowed_f and re.search(rf"\b{re.escape(_fold(v))}\b", s)}
+            if not any(_fold(v) in a for a in allowed_f) and re.search(rf"\b{re.escape(_fold(v))}\b", s)}
 
 
 async def drop_foreign_note_sentences(text, allowed: set[str], vocabulary: set[str], on_drop=None):
@@ -95,3 +96,33 @@ async def drop_foreign_note_sentences(text, allowed: set[str], vocabulary: set[s
         buf = parts[-1]
     if buf and (out := check(buf)):
         yield out
+
+
+# Nom du parfum déjà reçu : jamais de phrase qui le redemande (« Inscrivez votre nom à l'écran »)
+_ASK_NAME = re.compile(r"(écri|ecri|inscri|tape|tapez|saisi|donnez|choisi)\w*[^.!?]*\bnom\b|\bnom\b[^.!?]*(écran|ecran|dites-moi)",
+                       re.IGNORECASE)
+
+
+def asks_perfume_name(sentence: str) -> bool:
+    return bool(_ASK_NAME.search(sentence))
+
+
+async def drop_sentences(text, should_drop, on_drop=None):
+    """Émet le texte phrase par phrase, sans les phrases pour lesquelles should_drop est vrai."""
+    buf = ""
+    async for chunk in text:
+        buf += chunk
+        parts = _SENTENCE_END.split(buf)
+        for sentence in parts[:-1]:
+            if should_drop(sentence):
+                if on_drop:
+                    on_drop(sentence)
+            else:
+                yield sentence + " "
+        buf = parts[-1]
+    if buf:
+        if should_drop(buf):
+            if on_drop:
+                on_drop(buf)
+        else:
+            yield buf

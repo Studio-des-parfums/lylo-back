@@ -53,3 +53,16 @@ def test_drop_foreign_note_sentences_keeps_other_sentences():
     async def run():
         return "".join([c async for c in drop_foreign_note_sentences(gen(), {"Santal"}, {"Santal", "Bergamote"})])
     assert asyncio.run(run()) == "Vous aimez le calme, donc du santal. Laquelle préférez-vous ?"
+
+
+def test_asks_perfume_name_detects_reask():
+    from app.agent.speech import asks_perfume_name
+    assert asks_perfume_name("Inscrivez votre nom préféré à l'écran, et on passe à la création.")
+    assert asks_perfume_name("Dites-moi dès que le nom est écrit à l'écran !")
+    assert not asks_perfume_name("Hahaha, quel nom original ! Je crée vos formules maintenant.")
+    assert not asks_perfume_name("La première, Icon, est boisée et chaude.")
+
+
+def test_foreign_notes_accepts_part_of_an_allowed_name():
+    from app.agent.speech import foreign_notes
+    assert foreign_notes("la fraîcheur du bambou", {"Feuille de bambou"}, {"Bambou", "Feuille de bambou"}) == set()

@@ -9,6 +9,7 @@ import httpx
 from dotenv import load_dotenv
 
 from livekit import rtc
+from livekit.agents.voice import generation
 from livekit.agents import Agent, AgentSession, JobContext, JobProcess, WorkerOptions, cli, function_tool
 from livekit.plugins import bey, cartesia, deepgram, openai, silero
 
@@ -194,6 +195,10 @@ async def entrypoint(ctx: JobContext):
     note_vocabulary: set[str] = set()
 
     def _note_guard(text):
+        if state.perfume_name and state.phase in (AgentPhase.PERFUME_NAME, AgentPhase.PRESENT_FORMULAS):
+            text = speech.drop_sentences(
+                text, speech.asks_perfume_name,
+                on_drop=lambda sentence: logger.warning(f"[PERFUME_NAME] phrase retirée (nom déjà reçu) : {sentence}"))
         if state.phase != AgentPhase.PRESENT_FORMULAS or not formula_notes or not note_vocabulary:
             return text
         return speech.drop_foreign_note_sentences(
@@ -211,10 +216,16 @@ async def entrypoint(ctx: JobContext):
             text = _note_guard(text)
             return Agent.default.transcription_node(self, text, model_settings)
 
-        def llm_node(self, chat_ctx, tools, model_settings):
+        async def llm_node(self, chat_ctx, tools, model_settings):
             if paused[0]:
-                return None
-            return Agent.default.llm_node(self, chat_ctx, tools, model_settings)
+                return
+            if config.get("mode") == "free" and state.phase == AgentPhase.FREE_CHAT:
+                # Fiabilité : on analyse la réponse de l'utilisateur AVANT que Rose réponde, puis on
+                # met à jour ses consignes dans ce contexte. Sans ça, l'étape/sous-étape affichée avait
+                # un tour de retard et Rose sautait ou mélangeait des sujets (≈1 s de plus par tour).
+                await _prepare_free_turn(chat_ctx)
+            async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
+                yield chunk
 
         async def tts_node(self, text, model_settings):
             import time
@@ -680,6 +691,16 @@ async def entrypoint(ctx: JobContext):
         return state.free_progress_max
 
     async def _add_free_note(topic: str, note: str, implication: str = ""):
+        if (i := free_chat_extractor.similar_note_index(note, state.free_notes)) is not None:
+            # Quasi-doublon : on remplace l'ancienne ligne (souvent une correction) au lieu d'ajouter
+            old_note = state.free_notes[i]
+            state.free_notes[i] = note
+            state.free_implications = [x for x in state.free_implications if not x.startswith(old_note)]
+            if implication:
+                state.free_implications.append(f"{note} → {implication[:200]}")
+            logger.info(f"[FREE] note #{i + 1} remplacée (quasi-doublon) : {note}")
+            await send_state_update({"type": "free_chat_note_update", "index": i, "text": note})
+            return
         state.free_notes.append(note)
         state.free_note_topics.append(topic)
         state.free_topics[topic] = state.free_topics.get(topic, 0) + 1
@@ -688,19 +709,26 @@ async def entrypoint(ctx: JobContext):
         logger.info(f"[FREE] note #{len(state.free_notes)} [{topic}] : {note} → {implication}")
         await send_state_update({"type": "free_chat_note", "text": note, "progress": _free_progress()})
 
-    async def _take_free_notes(question: str, answer: str):
+    async def _take_free_notes(question: str, answer: str, subject: str | None = None) -> dict:
         """Prise de notes par le code après chaque réponse (voir free_chat_extractor)."""
         step = free_chat_topics.current_step(state.profile, state.free_topics)
-        if step is None:
-            return
+        if step is None or step.key in ("name", "identity"):
+            return  # prénom, âge, genre : carte profil, jamais dans les notes
         data = await free_chat_extractor.extract(
             step=step.key, name=state.profile.get("first_name", ""), lang=lang,
-            question=question, answer=answer, notes=list(state.free_notes), pending=list(state.free_pending))
+            question=question, answer=answer, notes=list(state.free_notes), pending=list(state.free_pending),
+            subject=subject)
         if state.phase != AgentPhase.FREE_CHAT:
             return
-        changed_pending = data["pending"] != state.free_pending
-        state.free_pending = data["pending"]
-        state.free_topics[free_chat_topics.PENDING] = len(state.free_pending)
+        last_extraction.clear()
+        last_extraction.update(data)
+        if data.get("occupation") and state.free_occupation is None:
+            state.free_occupation = data["occupation"]
+        if data.get("job_known"):
+            state.free_job_known = True
+        pending = [p for p in data["pending"] if p not in state.free_done_subjects]
+        changed_pending = pending != state.free_pending
+        state.free_pending = pending
         if changed_pending:
             logger.info(f"[FREE] à creuser : {state.free_pending}")
         for c in data["corrections"]:
@@ -1135,8 +1163,86 @@ async def entrypoint(ctx: JobContext):
         if role == "assistant":
             if "?" not in text and "؟" not in text:
                 asyncio.ensure_future(_nudge_free_chat())
-        elif role == "user":
-            asyncio.ensure_future(_take_free_notes(last_agent_text[0], text))
+        # (la réponse de l'utilisateur est analysée dans llm_node, avant la réplique de Rose)
+
+    processed_user_msgs: set[str] = set()
+    last_extraction: dict = {}
+    reasks: dict[str, int] = {}
+
+    def _advance_queues(answered: str | None):
+        """Étapes pilotées par le code : chaque étape a une file de sous-sujets ; le sous-sujet
+        posé est retiré quand la réponse le traite vraiment (sinon reposé, 2 fois au plus)."""
+        key = state.free_subject_step
+        queue = state.free_queues.get(key)
+        if not answered or queue is None or answered not in queue:
+            return
+        if last_extraction.get("subject_answered") is False and reasks.get(answered, 0) < 2:
+            reasks[answered] = reasks.get(answered, 0) + 1
+            logger.info(f"[FREE] réponse incomplète, on creuse encore : {answered}")
+            return
+        if key == "life" and not state.free_life_followups:
+            follow = free_chat_topics.life_followups(state.profile, state.free_occupation, state.free_job_known)
+            if follow is None and reasks.get(answered, 0) < 2:
+                reasks[answered] = reasks.get(answered, 0) + 1
+                return  # on ne sait pas encore s'il/elle travaille, étudie… : reposée
+            state.free_life_followups = True
+            queue[:] = follow or []
+        else:
+            queue.remove(answered)
+            if answered.startswith("travail : quel métier") and not state.free_job_known \
+                    and reasks.get(answered, 0) < 2:
+                reasks[answered] = reasks.get(answered, 0) + 1
+                queue.insert(0, answered)  # métier toujours pas donné
+        state.free_done_subjects.add(answered)
+        if answered in state.free_pending:
+            state.free_pending.remove(answered)
+        state.free_topics[free_chat_topics.open_key(key)] = len(queue)
+        logger.info(f"[FREE] {key} — reste : {queue}")
+
+    def _select_subject():
+        """Démarre l'étape courante si besoin et choisit le sous-sujet de la prochaine question."""
+        while True:
+            step = free_chat_topics.current_step(state.profile, state.free_topics)
+            if step is None or not step.topic or step.topic == free_chat_topics.NAME_CONFIRMED:
+                state.free_subject, state.free_subject_step = None, None
+                return
+            queue = state.free_queues.get(step.key)
+            if queue is None:
+                activities = [p for p in state.free_pending if p not in state.free_done_subjects]
+                queue = state.free_queues[step.key] = free_chat_topics.initial_subjects(
+                    step.key, state.profile, activities)
+                state.free_topics[free_chat_topics.open_key(step.key)] = len(queue)
+                logger.info(f"[FREE] étape {step.key} — sous-sujets : {queue}")
+            if step.key == "leisure":  # activités citées en cours de route
+                for p in state.free_pending:
+                    if p not in queue and p not in state.free_done_subjects:
+                        queue.append(p)
+                state.free_topics[free_chat_topics.open_key("leisure")] = len(queue)
+            if queue:
+                state.free_subject, state.free_subject_step = queue[0], step.key
+                return
+            state.free_topics[free_chat_topics.open_key(step.key)] = 0  # file vide : étape suivante
+
+    async def _prepare_free_turn(chat_ctx):
+        msgs = [m for m in chat_ctx.items if getattr(m, "type", "") == "message" and m.role in ("user", "assistant")]
+        last_user = next((m for m in reversed(msgs) if m.role == "user"), None)
+        if last_user is not None and last_user.id not in processed_user_msgs:
+            processed_user_msgs.add(last_user.id)
+            answered = state.free_subject
+            idx = msgs.index(last_user)
+            question = next((m.text_content or "" for m in reversed(msgs[:idx]) if m.role == "assistant"), "")
+            try:
+                last_extraction.clear()
+                await asyncio.wait_for(_take_free_notes(question, last_user.text_content or "", answered), timeout=4)
+            except asyncio.TimeoutError:
+                logger.warning("[FREE] analyse de la réponse trop lente — Rose répond avec l'état précédent")
+            _advance_queues(answered)
+        # Aussi après un appel d'outil (ex. genre enregistré) : l'étape a pu changer
+        _select_subject()
+        if state.phase == AgentPhase.FREE_CHAT:
+            await advance_to(AgentPhase.FREE_CHAT)
+            generation.update_instructions(
+                chat_ctx, instructions=get_prompt(state, config, ai_name, lang, input_mode), add_if_missing=True)
 
     async def _nudge_free_chat():
         await asyncio.sleep(1.5)  # laisse finir un éventuel appel d'outil (finish_conversation…)
@@ -1198,13 +1304,19 @@ async def entrypoint(ctx: JobContext):
         except Exception as e:
             logger.warning(f"[PERFUME_NAME] Échec réplique d'accueil: {e}")
 
-        await _generate_formulas_now(state.formula_type or "mix")
+        result = await _generate_formulas_now(state.formula_type or "mix")
         # _generate_formulas_now (appelé directement, pas via un tool call LLM) fait avancer
         # la phase vers PRESENT_FORMULAS mais ne parle pas de lui-même — contrairement à un
         # vrai tool call où le framework relance automatiquement le LLM après le retour du
-        # tool. Il faut donc déclencher explicitement la présentation des formules ici.
+        # tool. Il faut donc déclencher explicitement la présentation des formules ici, en lui
+        # donnant les formules : sans elles (absentes de l'historique), le LLM reparlait du nom
+        # puis rappelait generate_formulas, ce qui régénérait des formules différentes.
         try:
-            await session.generate_reply()
+            if state.phase == AgentPhase.PRESENT_FORMULAS:
+                await session.generate_reply(
+                    instructions="The formulas are generated and shown on screen. Present them NOW, following your "
+                                 "mission. Do not call any tool, do not mention the perfume name input.\n\n" + result,
+                    tool_choice="none")
         except Exception as e:
             logger.warning(f"[PERFUME_NAME] Échec relance présentation formules: {e}")
 

@@ -23,7 +23,16 @@ TOPICS: dict[str, str] = {
 }
 
 NAME_CONFIRMED = "name_confirmed"  # pseudo-sujet posé par confirm_first_name, pas par note_insight
-PENDING = "pending"  # nombre d'activités citées dont on ne connaît pas encore la préférence
+
+# Chaque étape de discussion a une file de sous-sujets, tenue par le code : une étape est finie
+# quand sa file est vide (compteur open_<étape> ; absent = pas commencée). Les étapes ne dépendent
+# plus du nombre de notes, que la fusion des doublons faisait baisser (étape « parfum » bloquée).
+def open_key(step_key: str) -> str:
+    return f"open_{step_key}"
+
+
+def _is_counter(key: str) -> bool:
+    return key == NAME_CONFIRMED or key.startswith("open_")
 STUDENT_MAX_AGE = 15  # en dessous de 16 ans : on parle d'école, jamais de travail
 RETIRED_MIN_AGE = 65
 
@@ -49,11 +58,11 @@ STEPS: tuple[Step, ...] = (
     Step("deepen"),
     Step("preferences", fields=("pregnant", "has_disliked_notes", "disliked_notes", "has_allergies", "allergies")),
 )
-MIN_NOTES = 10  # notes minimum (hors confirmation du prénom) avant de pouvoir conclure
+MIN_NOTES = 5  # notes minimum (hors confirmation du prénom) avant de pouvoir conclure
 
 
 def notes_total(notes_by_topic: dict[str, int]) -> int:
-    return sum(n for t, n in notes_by_topic.items() if t not in (NAME_CONFIRMED, PENDING))
+    return sum(n for t, n in notes_by_topic.items() if not _is_counter(t))
 
 
 def _age(profile: dict) -> int | None:
@@ -66,10 +75,10 @@ def _age(profile: dict) -> int | None:
 def step_done(step: Step, profile: dict, notes_by_topic: dict[str, int]) -> bool:
     if step.key == "deepen":
         return notes_total(notes_by_topic) >= MIN_NOTES
-    if step.topic == "leisure" and notes_by_topic.get(PENDING, 0):
-        return False  # une activité citée n'a pas encore été creusée
+    if step.topic == NAME_CONFIRMED:
+        return notes_by_topic.get(NAME_CONFIRMED, 0) >= 1
     if step.topic:
-        return notes_by_topic.get(step.topic, 0) >= step.min_notes
+        return notes_by_topic.get(open_key(step.key), 1) == 0
     missing = set(missing_required_fields(profile))
     return not missing.intersection(step.fields)
 
@@ -94,8 +103,48 @@ def missing_steps(profile: dict, notes_by_topic: dict[str, int]) -> list[str]:
 def topics_progress(profile: dict, notes_by_topic: dict[str, int], notes_count: int = 0) -> float:
     """0..1 : moitié étapes de discussion terminées, moitié nombre de notes (sur MIN_NOTES)."""
     talk = [s for s in STEPS if s.topic]
-    done = sum(1 for s in talk if notes_by_topic.get(s.topic, 0) >= s.min_notes) / len(talk)
+    done = sum(1 for s in talk if step_done(s, profile, notes_by_topic)) / len(talk)
     return 0.5 * done + 0.5 * min(notes_total(notes_by_topic), MIN_NOTES) / MIN_NOTES
+
+
+def initial_subjects(step_key: str, profile: dict, activities: list[str] | None = None) -> list[str]:
+    """Sous-sujets d'une étape au moment où elle commence."""
+    if step_key == "perfume":
+        return ["parfum : le parfum porté en ce moment (nom et marque), ou aucun",
+                "parfum : la famille olfactive qu'il/elle aime, et rester dedans ou changer",
+                "parfum : un parfum porté par quelqu'un de l'entourage qu'il/elle aime"]
+    if step_key == "life":
+        return [life_first_subject(profile)]
+    if step_key == "leisure":
+        return ["loisirs : ce qu'il/elle aime faire de son temps libre"] + list(activities or [])
+    if step_key == "travel":
+        return ["voyages : où il/elle part en vacances d'habitude (ou rêve d'aller)",
+                "voyages : ce qu'il/elle aime faire en vacances"]
+    if step_key == "season":
+        return ["saison : la saison en cours et les fêtes qui approchent (ses projets)"]
+    return []
+
+
+def life_first_subject(profile: dict) -> str:
+    age = _age(profile)
+    if age is not None and age <= STUDENT_MAX_AGE:
+        return "école : comment ça se passe, ce qu'il/elle préfère à l'école"
+    return "vie : ce que la personne fait dans la vie (études, travail ou autre), question ouverte"
+
+
+def life_followups(profile: dict, occupation: str | None, job_known: bool) -> list[str] | None:
+    """Sous-étapes après la 1re réponse ; None si l'occupation n'est pas encore claire."""
+    if occupation == "work":
+        out = [] if job_known else ["travail : quel métier exactement"]
+        return out + ["travail : ce qu'il/elle fait concrètement dans son métier, au quotidien",
+                      "travail : s'il/elle aime son métier, et pourquoi"]
+    if occupation == "study":
+        return ["études : ce qu'il/elle étudie", "études : s'il/elle aime ses études, et pourquoi"]
+    if occupation == "school":
+        return ["école : s'il/elle aime l'école, ce qu'il/elle y préfère, et pourquoi"]
+    if occupation in ("retired", "none"):
+        return ["quotidien : comment il/elle occupe ses journées, et s'il/elle aime ce rythme"]
+    return None
 
 
 def life_guidance(profile: dict) -> str:

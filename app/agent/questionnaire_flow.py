@@ -14,8 +14,13 @@ from app.core.answer_format import AnswerFormat
 
 
 def answer_format(config: dict) -> AnswerFormat:
-    """Format de la session (meta `answer_format`) ; format historique si absent."""
-    return AnswerFormat(**(config.get("answer_format") or {}))
+    """Format de la session (meta `answer_format`) ; format historique si absent.
+    Mode guidé : jamais de justification (« pourquoi ce choix ? ») — c'est sa différence avec
+    le mode découverte, quel que soit le format configuré pour le questionnaire."""
+    fmt = AnswerFormat(**(config.get("answer_format") or {}))
+    if config.get("mode") == "guided":
+        fmt = fmt.model_copy(update={"positive_justify": False, "negative_justify": False})
+    return fmt
 
 
 def after_positive_choices(fmt: AnswerFormat, state: SessionState) -> AgentPhase:

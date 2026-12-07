@@ -158,7 +158,7 @@ _STEP_GUIDES = {
     "life": "What they do in life. {life}",
     "leisure": "Their free time and daily life: what they enjoy doing day to day, hobbies, passions. Bounce on what "
                "they said about their life. For EACH activity they mention, one question at a time, ask "
-               "what they prefer within it, openly: TV → which series or films they love, then their favourite genre; "
+               "what they prefer within it, openly: TV → their favourite GENRE of series or films; "
                "restaurant → their favourite kind of cuisine or restaurant; hiking → where they like to hike; music → "
                "what they listen to; books → what they read… Their preferences reveal the perfume's character (dark "
                "and intense, romantic, light and joyful, nature…). Do not leave an activity before knowing their "
@@ -204,11 +204,21 @@ def _status(ctx: PromptContext) -> str:
         out_notes = "\n\nWHAT YOU ALREADY KNOW (never ask it again):\n" + "\n".join(f"{i}. {n}" for i, n in enumerate(state.free_notes, 1))
     else:
         out_notes = ""
-    if state.free_pending:
-        out_notes += ("\n\nSTILL TO EXPLORE (things they mentioned whose preference you don't know yet; ask about "
-                      "them one at a time, openly, before moving on): " + "; ".join(state.free_pending))
+    if state.free_subject:
+        # Sous-étape explicite : un seul sujet à la fois, celui qu'il faut traiter MAINTENANT
+        out_notes += ("\n\nSUB-STEP NOW — explore: \"" + state.free_subject + "\". Your next question MUST be about "
+                      "this, open and simple. If you already asked it and the answer was incomplete, follow up "
+                      "naturally on what is missing (e.g. \"Et qu'est-ce qui vous plaît le plus dedans ?\"). If they name a precise item (a series, a dish, a band), deduce and say "
+                      "its genre yourself (\"Lucifer ? Ah, vous aimez le fantastique et les enquêtes !\") instead of "
+                      "asking more. Then the app moves to the next one. Queue after it: "
+                      + ("; ".join(state.free_queues.get(state.free_subject_step, [])[1:]) or "nothing") + ".")
     keys = [s.key for s in free_chat_topics.STEPS]
-    out = (f"\n\nSTEPS: {' → '.join(keys)}."
+    marks = []
+    for st in free_chat_topics.STEPS:
+        tag = "CURRENT" if st.key == step.key else (
+            "done" if free_chat_topics.step_done(st, state.profile, state.free_topics) else "to do later")
+        marks.append(f"{st.key} [{tag}]")
+    out = (f"\n\nSTEPS (in this order, never ask about a 'to do later' step): {' → '.join(marks)}."
            f"\nCURRENT STEP ({keys.index(step.key) + 1}/{len(keys)}) — {step.key}: {_step_text(step, ctx)}")
     if (nxt := free_chat_topics.next_step(step)) is not None:
         out += (f"\nNEXT STEP (only once the app shows it as current; prepare a smooth transition) — {nxt.key}.")

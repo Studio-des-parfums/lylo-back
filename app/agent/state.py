@@ -53,6 +53,13 @@ class SessionState:
     free_topics: dict = field(default_factory=dict)  # sujet → nombre de notes (note_insight)
     free_portrait: str = ""
     free_pending: list = field(default_factory=list)  # activités citées à creuser (extracteur)
+    free_queues: dict = field(default_factory=dict)  # étape → sous-sujets restants (file tenue par le code)
+    free_done_subjects: set = field(default_factory=set)
+    free_subject_step: str | None = None
+    free_occupation: str | None = None
+    free_job_known: bool = False
+    free_life_followups: bool = False  # sous-étapes « vie » construites après la 1re réponse
+    free_subject: str | None = None  # sous-étape posée à cette réplique (retirée à la réponse)
     free_progress_max: int = 0
     free_implications: list = field(default_factory=list)  # « note → piste olfactive »
     formula_type: str | None = None
