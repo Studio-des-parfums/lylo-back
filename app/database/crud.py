@@ -701,7 +701,8 @@ from app.database.crud_analytics import (  # noqa: E402
     get_top_notes,
     get_profile_stats,
     get_language_stats,
-    get_mode_stats,
+    get_input_mode_stats,
+    get_session_mode_stats,
     get_formula_type_stats,
     get_analytics_summary,
 )
