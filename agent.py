@@ -19,6 +19,7 @@ from app.agent import questionnaire_flow as flow
 from app.agent import speech
 from app.agent import profile_validation
 from app.agent import free_chat_topics, free_chat_extractor
+from app.llm import OPENROUTER_BASE_URL
 from app.agent.i18n import err, t
 from app.agent.prompts import free_chat as free_chat_prompts
 from app.agent.prompts import guide as guide_prompts
@@ -1009,7 +1010,7 @@ async def entrypoint(ctx: JobContext):
     # ─── Création de l'AgentSession ────────────────────────────────────────
 
     # Mode Libre : conversation sans questionnaire, le ton repose sur le LLM → modèle plus fort.
-    llm_model = "gpt-4.1" if config.get("mode") == "free" else "gpt-4.1-mini"
+    llm_model = "openai/gpt-4.1" if config.get("mode") == "free" else "openai/gpt-4.1-mini"
     logger.info(f"[AGENT_SESSION] Création AgentSession — STT=nova-3 LLM={llm_model} TTS=sonic-3 voice={config.get('voice_id')} lang={config.get('language', 'fr')}")
     initial_prompt = get_prompt(state, config, ai_name, lang, input_mode)
     agent = StatefulAgent(instructions=initial_prompt, tools=all_tools)
@@ -1018,7 +1019,11 @@ async def entrypoint(ctx: JobContext):
             model="nova-3",
             language=config.get("language", "fr"),
         ),
-        llm=openai.LLM(model=llm_model),
+        llm=openai.LLM(
+            model=llm_model,
+            base_url=OPENROUTER_BASE_URL,
+            api_key=get_settings().openrouter_api_key,
+        ),
         tts=cartesia.TTS(
             api_key=settings.cartesia_api_key,
             model="sonic-3",

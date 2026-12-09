@@ -13,6 +13,7 @@ from livekit.plugins import cartesia, deepgram, openai
 
 from app.agent.prompts.reception import reception_prompt
 from app.config import get_settings
+from app.llm import OPENROUTER_BASE_URL
 
 logger = logging.getLogger("lylo.agent.reception")
 
@@ -46,7 +47,11 @@ async def run_reception(ctx: JobContext, config: dict, http: httpx.AsyncClient) 
     agent = Agent(instructions=reception_prompt(lang, ai_name, brand), tools=[end_conversation])
     session = AgentSession(
         stt=deepgram.STT(model="nova-3", language=lang),
-        llm=openai.LLM(model="gpt-4.1-mini"),
+        llm=openai.LLM(
+            model="openai/gpt-4.1-mini",
+            base_url=OPENROUTER_BASE_URL,
+            api_key=settings.openrouter_api_key,
+        ),
         tts=cartesia.TTS(
             api_key=settings.cartesia_api_key,
             model="sonic-3",

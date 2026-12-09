@@ -9,14 +9,13 @@ catalogue (voir app/database/crud.py: create_question_with_translations / create
 import json
 import logging
 
-from openai import AsyncOpenAI
+from app.llm import get_llm_client
 
-from app.config import get_settings
 from app.core.languages import LANGUAGE_NAMES, SUPPORTED_LANGUAGES, SupportedLanguage
 
 logger = logging.getLogger("lylo.question_translation")
 
-_MODEL = "gpt-4o-mini"
+_MODEL = "openai/gpt-4o-mini"
 
 # Langues vers lesquelles on traduit automatiquement depuis le français.
 TARGET_LANGUAGES: list[SupportedLanguage] = [lang for lang in SUPPORTED_LANGUAGES if lang != "fr"]
@@ -61,7 +60,7 @@ Réponds UNIQUEMENT avec un objet JSON valide, sans texte avant ni après, dans 
 
 Un objet par texte numéroté, dans le même ordre."""
 
-    client = AsyncOpenAI(api_key=get_settings().openai_api_key)
+    client = get_llm_client()
     try:
         response = await client.chat.completions.create(
             model=_MODEL,
