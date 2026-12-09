@@ -14,7 +14,7 @@ import time
 from decimal import Decimal, ROUND_DOWN
 
 import httpx
-from openai import AsyncOpenAI
+from app.llm import get_llm_client
 
 from app.config import get_settings
 from app.core.languages import LANGUAGE_NAMES
@@ -406,14 +406,14 @@ async def _ask_llm_for_formula(
     force_type: str | None,
 ) -> dict:
     """Demande au LLM de sélectionner les notes et de déduire le profil pour UNE formule."""
-    client = AsyncOpenAI(api_key=get_settings().openai_api_key)
+    client = get_llm_client()
     system_prompt, user_prompt = _build_formula_system_user_prompts(
         answers, ingredients, user_allergens, excluded_names, excluded_profiles, language, force_type,
         formula_count=1,
     )
 
     response = await client.chat.completions.create(
-        model="gpt-4o-mini",
+        model="openai/gpt-4o-mini",
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -439,14 +439,14 @@ async def _ask_llm_for_formulas(
     leur diversité (profils/notes différents) sans avoir besoin d'un aller-retour réseau
     par formule ni de lui repasser en second tour les choix déjà faits.
     """
-    client = AsyncOpenAI(api_key=get_settings().openai_api_key)
+    client = get_llm_client()
     system_prompt, user_prompt = _build_formula_system_user_prompts(
         answers, ingredients, user_allergens, set(), set(), language, force_type,
         formula_count=formula_count,
     )
 
     response = await client.chat.completions.create(
-        model="gpt-4o-mini",
+        model="openai/gpt-4o-mini",
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},

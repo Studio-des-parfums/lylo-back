@@ -42,8 +42,11 @@ class Settings(BaseSettings):
     voice_ru_female: str = ""
     voice_ru_male: str = ""
 
-    # OpenAI
-    openai_api_key: str
+    # OpenRouter (LLM texte)
+    openrouter_api_key: str
+
+    # OpenAI (moodboard uniquement, désactivé pour le moment)
+    openai_api_key: str = ""
     openai_image_model: str = "gpt-image-1"
 
     # Backend

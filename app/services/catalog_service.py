@@ -11,9 +11,8 @@ import logging
 from pathlib import Path
 
 import openpyxl
-from openai import AsyncOpenAI
+from app.llm import get_llm_client
 
-from app.config import get_settings
 from app.core.languages import LANGUAGE_NAMES
 from app.services import session_store
 from app.services.answers_summary import summarize_answers
@@ -93,7 +92,7 @@ async def _ask_llm_for_matches(
     language: str,
     count: int,
 ) -> list[dict]:
-    client = AsyncOpenAI(api_key=get_settings().openai_api_key)
+    client = get_llm_client()
 
     answers_summary = summarize_answers(answers)
 
@@ -139,7 +138,7 @@ Catalogue disponible :
 Sélectionne les {count} parfums les plus cohérents avec les préférences du client."""
 
     response = await client.chat.completions.create(
-        model="gpt-4o-mini",
+        model="openai/gpt-4o-mini",
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},

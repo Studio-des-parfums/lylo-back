@@ -8,13 +8,13 @@ import json
 import logging
 import re
 
-from openai import AsyncOpenAI
+from app.llm import get_llm_client
 
 from app.agent.free_chat_topics import TOPICS
 
 logger = logging.getLogger("lylo.agent")
 
-MODEL = "gpt-4.1-mini"
+MODEL = "openai/gpt-4.1-mini"
 
 _SYSTEM = """You are the note-taker of a perfume specialist who is chatting with a customer to create their personal perfume.
 From the LAST exchange only (the specialist's question and the customer's answer), extract what is useful for the perfume.
@@ -36,7 +36,6 @@ Return JSON: {"subject_answered": ..., "occupation": ..., "job_known": ..., "new
 _LANG = {"fr": "French", "en": "English", "es": "Spanish", "de": "German", "ar": "Arabic", "ru": "Russian",
          "nl": "Dutch"}
 
-_client: AsyncOpenAI | None = None
 
 # Une note ne dit jamais ce que la personne n'est pas : une « correction » négative = suppression.
 _NEGATION = re.compile(r"\b(n'|ne|pas|plus|jamais|not|no longer|never)\b", re.IGNORECASE)
@@ -92,8 +91,7 @@ def clean(notes: list[dict], corrections: list[dict], deletions: list[int]) -> d
 
 async def extract(*, step: str, name: str, lang: str, question: str, answer: str, notes: list[str],
                   pending: list[str] | None = None, subject: str | None = None) -> dict:
-    global _client
-    _client = _client or AsyncOpenAI()
+    _client = get_llm_client()
     existing = "\n".join(f"{i}. {n}" for i, n in enumerate(notes, 1)) or "(none)"
     todo = "\n".join(f"{i}. {p}" for i, p in enumerate(pending or [], 1)) or "(none)"
     system = _SYSTEM % {"topics": ", ".join(TOPICS), "step": step, "lang": _LANG.get(lang, "French"), "name": name,

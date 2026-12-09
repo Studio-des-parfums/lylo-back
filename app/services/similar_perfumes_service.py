@@ -10,14 +10,13 @@ import json
 import logging
 from urllib.parse import urlparse
 
-from openai import AsyncOpenAI
+from app.llm import get_llm_client
 
-from app.config import get_settings
 from app.core.languages import LANGUAGE_NAMES, SupportedLanguage
 
 logger = logging.getLogger("lylo.similar_perfumes")
 
-_MODEL = "gpt-4o-mini"
+_MODEL = "openai/gpt-4o-mini"
 _COUNT = 2
 _CANDIDATE_COUNT = 8  # demandé au LLM, pour garder une marge après filtrage des sources
 
@@ -128,7 +127,7 @@ Ne cherche PAS sur des sites d'avis/encyclopédies de parfums (Fragrantica, etc.
 boutiques de marques niche — trouve directement la fiche produit sur un des sites listés
 ci-dessus."""
 
-    client = AsyncOpenAI(api_key=get_settings().openai_api_key)
+    client = get_llm_client()
 
     # 1er appel : recherche web libre. Avec l'outil web_search activé, le modèle ne respecte
     # pas de façon fiable une consigne "réponds en JSON" (il répond en texte narratif avec

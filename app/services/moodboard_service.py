@@ -14,6 +14,10 @@ from app.services import s3_service
 
 logger = logging.getLogger("lylo.moodboard")
 
+# Fonctionnalité coupée le temps de trouver un provider image (OpenRouter n'expose pas
+# images.generate). Repasser à True pour la réactiver — nécessite OPENAI_API_KEY.
+MOODBOARD_ENABLED = False
+
 
 def _normalize_note(value: str) -> str:
     normalized = unicodedata.normalize("NFD", value.strip().lower())
@@ -118,6 +122,10 @@ async def _generate_moodboard_image_bytes(formula: dict, language: str) -> bytes
 
 
 async def attach_moodboard(formula: dict, language: str) -> dict:
+    if not MOODBOARD_ENABLED:
+        formula["moodboard"] = None
+        return formula
+
     notes_key = build_notes_key(formula)
 
     async with AsyncSessionLocal() as db:
