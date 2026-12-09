@@ -261,6 +261,7 @@ class AnalyticsSummaryResponse(BaseModel):
     total_formulas: int
     profiles: list[ProfileStatItem]
     modes: list[ModeStatItem]
+    input_modes: list[ModeStatItem]
     top_notes: list[TopNoteItem]
     formula_types: list[FormulaTypeStatItem]
     languages: list[LanguageStatItem] | None = None

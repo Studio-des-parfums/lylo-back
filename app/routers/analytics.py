@@ -106,9 +106,28 @@ async def get_modes(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Pourcentage d'utilisation par mode d'interaction (quiz vs voice).
+    Répartition par parcours : guided, discovery, free, reception.
+    "unknown" = formules créées avant l'enregistrement du parcours.
     """
-    return await crud.get_mode_stats(
+    return await crud.get_session_mode_stats(
+        db=db,
+        date_from=date_from,
+        date_to=date_to,
+        bypass_cache=nocache,
+    )
+
+
+@router.get("/input-modes", response_model=ModesResponse)
+async def get_input_modes(
+    date_from: date | None = None,
+    date_to: date | None = None,
+    nocache: bool = Query(False, description="Ignorer le cache et forcer le calcul direct"),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Répartition par canal de saisie : quiz vs voice.
+    """
+    return await crud.get_input_mode_stats(
         db=db,
         date_from=date_from,
         date_to=date_to,

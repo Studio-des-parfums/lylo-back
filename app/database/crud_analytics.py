@@ -226,13 +226,13 @@ async def get_language_stats(
     return result
 
 
-async def get_mode_stats(
+async def get_input_mode_stats(
     db: AsyncSession,
     date_from: date_type | None = None,
     date_to: date_type | None = None,
     bypass_cache: bool = False,
 ) -> dict:
-    cache_key = f"modes:{date_from}:{date_to}"
+    cache_key = f"input_modes:{date_from}:{date_to}"
     if not bypass_cache:
         cached = analytics_cache.get(cache_key)
         if cached is not None:
@@ -266,6 +266,45 @@ async def get_mode_stats(
     result = {
         "total": total,
         "data": data,
+    }
+    analytics_cache.set(cache_key, result)
+    return result
+
+
+async def get_session_mode_stats(
+    db: AsyncSession,
+    date_from: date_type | None = None,
+    date_to: date_type | None = None,
+    bypass_cache: bool = False,
+) -> dict:
+    """Répartition par parcours (guided / discovery / free / reception). NULL -> "unknown"."""
+    cache_key = f"session_modes:{date_from}:{date_to}"
+    if not bypass_cache:
+        cached = analytics_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+    total_query = _apply_date_filters(select(func.count(GeneratedFormula.id)), date_from, date_to)
+    total = (await db.execute(total_query)).scalar() or 0
+
+    mode_expr = func.coalesce(func.lower(GeneratedFormula.session_mode), "unknown").label("mode")
+
+    query = select(mode_expr, func.count(GeneratedFormula.id).label("count")).select_from(GeneratedFormula)
+    query = _apply_date_filters(query, date_from, date_to)
+    query = query.group_by(mode_expr).order_by(func.count(GeneratedFormula.id).desc())
+
+    rows = (await db.execute(query)).all()
+
+    result = {
+        "total": total,
+        "data": [
+            {
+                "mode": r.mode,
+                "count": r.count,
+                "percentage": round((r.count / total) * 100, 2) if total > 0 else 0.0,
+            }
+            for r in rows
+        ],
     }
     analytics_cache.set(cache_key, result)
     return result
@@ -331,7 +370,8 @@ async def get_analytics_summary(
     total_formulas = (await db.execute(total_query)).scalar() or 0
 
     profiles_res = await get_profile_stats(db, limit=5, date_from=date_from, date_to=date_to, bypass_cache=bypass_cache)
-    modes_res = await get_mode_stats(db, date_from=date_from, date_to=date_to, bypass_cache=bypass_cache)
+    modes_res = await get_session_mode_stats(db, date_from=date_from, date_to=date_to, bypass_cache=bypass_cache)
+    input_modes_res = await get_input_mode_stats(db, date_from=date_from, date_to=date_to, bypass_cache=bypass_cache)
     top_notes_res = await get_top_notes(db, limit=5, category="all", date_from=date_from, date_to=date_to, bypass_cache=bypass_cache)
     formula_types_res = await get_formula_type_stats(db, date_from=date_from, date_to=date_to, bypass_cache=bypass_cache)
     languages_res = await get_language_stats(db, date_from=date_from, date_to=date_to, bypass_cache=bypass_cache)
@@ -340,6 +380,7 @@ async def get_analytics_summary(
         "total_formulas": total_formulas,
         "profiles": profiles_res["data"],
         "modes": modes_res["data"],
+        "input_modes": input_modes_res["data"],
         "top_notes": top_notes_res["data"],
         "formula_types": formula_types_res["data"],
         "languages": languages_res["data"],

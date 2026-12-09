@@ -174,6 +174,8 @@ class GeneratedFormula(Base):
     moodboard_notes_key = Column(String(64), nullable=True, index=True)
     moodboard_image_url = Column(String(500), nullable=True)
     input_mode = Column(String(20), nullable=True)
+    # Parcours choisi : guided | discovery | free | reception. NULL pour les formules antérieures.
+    session_mode = Column(String(20), nullable=True, index=True)
     participant_color = Column(String(30), nullable=True)
     participant_id = Column(Integer, ForeignKey("participants.id"), nullable=True, index=True)
     owner_type = Column(String(20), nullable=True)
