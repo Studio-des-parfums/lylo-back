@@ -18,19 +18,6 @@ from app.models.schemas import (
 router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 
 
-@router.post("/cache/clear")
-async def clear_analytics_cache():
-    """
-    Effacer l'ensemble du cache mémoire TTLCache des analytics.
-    """
-    count = analytics_cache.size()
-    analytics_cache.clear()
-    return {
-        "status": "ok",
-        "message": f"Cache analytics invalidé ({count} entrées purgées)",
-    }
-
-
 @router.get("/formulas/count", response_model=FormulaCountResponse)
 async def get_formulas_count(
     group_by: str = Query("day", pattern="^(day|month|year)$"),
