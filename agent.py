@@ -32,6 +32,10 @@ from app.core.languages import SupportedLanguage
 # directly from os.environ — load_dotenv() is required here
 load_dotenv()
 
+from app.core.sentry import init_sentry  # noqa: E402
+
+init_sentry("agent")
+
 settings = get_settings()
 
 logging.basicConfig(

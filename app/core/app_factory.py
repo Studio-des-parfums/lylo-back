@@ -2,6 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import sentry_sdk
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -22,6 +23,7 @@ async def _db_keepalive():
                 await conn.execute(text("SELECT 1"))
         except Exception as e:
             print(f"[keepalive] DB ping failed: {e}")
+            sentry_sdk.capture_exception(e)
 
 
 @asynccontextmanager
